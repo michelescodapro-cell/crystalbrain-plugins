@@ -1,0 +1,24 @@
+{
+  "name": "crystalbrain",
+  "version": "0.1.0",
+  "description": "CrystalBrain memory for Claude Code: standing rules and ongoing work at session start, tool-call traces (names, outcome, duration and the first line of an error, never arguments, results or command output), the conversation kept before compaction and at the end.",
+  "author": { "name": "CrystalBrain" },
+  "homepage": "https://crystalbrain.ai",
+  "license": "MIT",
+  "network": { "hosts": ["crystalbrain.ai"] },
+  "userConfig": {
+    "api_key": {
+      "type": "string",
+      "title": "CrystalBrain API key",
+      "sensitive": true,
+      "required": false,
+      "description": "From Connections > API keys (starts with mp_). Leave empty to use CRYSTALBRAIN_API_KEY or ~/.config/crystalbrain/config.json."
+    },
+    "user": {
+      "type": "string",
+      "title": "End user",
+      "required": false,
+      "description": "The CrystalBrain end user this machine works for (ID or name). Leave empty for your own memory."
+    }
+  }
+}

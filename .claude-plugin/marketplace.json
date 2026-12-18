@@ -1,0 +1,12 @@
+{
+  "name": "crystalbrain",
+  "owner": { "name": "CrystalBrain" },
+  "description": "CrystalBrain's plugins for Claude Code: memory across sessions, kept in CrystalBrain.",
+  "plugins": [
+    {
+      "name": "crystalbrain",
+      "source": "./plugins/crystalbrain",
+      "description": "CrystalBrain memory for Claude Code: standing rules and ongoing work at session start, tool-call traces, the conversation kept before compaction and at the end."
+    }
+  ]
+}
