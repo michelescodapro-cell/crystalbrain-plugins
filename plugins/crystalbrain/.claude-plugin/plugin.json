@@ -1,7 +1,7 @@
 {
   "name": "crystalbrain",
-  "version": "0.1.0",
-  "description": "CrystalBrain memory for Claude Code: standing rules and ongoing work at session start, tool-call traces (names, outcome, duration and the first line of an error, never arguments, results or command output), the conversation kept before compaction and at the end.",
+  "version": "0.2.0",
+  "description": "CrystalBrain memory for Claude Code: standing rules and ongoing work at session start, the rules set on the user's constraints checked on this machine before each tool call (the call's arguments are read there, never written or sent; the rules' titles and texts are kept in ~/.crystalbrain/rules), tool-call traces (names, outcome, duration and the first line of an error, never arguments, results or command output, plus a rule's decision and its constraint's ID), the conversation kept before compaction and at the end.",
   "author": { "name": "CrystalBrain" },
   "homepage": "https://crystalbrain.ai",
   "license": "MIT",

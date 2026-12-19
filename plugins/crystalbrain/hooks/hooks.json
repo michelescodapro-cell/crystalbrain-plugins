@@ -1,5 +1,5 @@
 {
-  "description": "CrystalBrain: session context, tool-call traces, conversation saved before compaction and at the end",
+  "description": "CrystalBrain: session context, the user's rules checked on this machine before each tool call (arguments read, never written or sent; the rules' titles and texts kept in ~/.crystalbrain/rules), tool-call traces with the rules' decisions and their constraints' IDs, conversation saved before compaction and at the end",
   "hooks": {
     "SessionStart": [
       {
@@ -9,6 +9,19 @@
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/crystalbrain-hook.mjs", "start", "--agent", "claude-code"],
             "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/crystalbrain-hook.mjs", "pre", "--agent", "claude-code"],
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       }

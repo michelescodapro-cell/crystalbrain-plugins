@@ -9,6 +9,13 @@ else: no MCP server, no skill, no command.
   the names of their skills. Only the ongoing work depends on the project; everything else is added whatever the
   project. A resumed or forked session
   gets nothing: its earlier context is already in the conversation.
+- **Before each tool call** (since 0.2.0): the call is checked, on this machine and without any network request,
+  against the rules set on the user's constraints in the CrystalBrain dashboard (for example: refuse `git push` to
+  `main`, or ask before a deploy). A rule refuses the call, and Claude reads why, or has you confirm it first. The
+  rules come with the session start; a rule changed in the dashboard applies from the next session start, `/clear` or
+  compaction. Without a copy of the rules (before the first session start that reached CrystalBrain), nothing is
+  blocked. A guardrail, not a sandbox: the same action written another way, or a path that skips the hooks, is not
+  stopped. See [Rules](#rules).
 - **After each tool call**: the call is kept in a local buffer, then sent at the end of each turn. See
   [What is sent](#what-is-sent).
 - **Before a compaction and at the end of the session**: the new part of the conversation is sent to CrystalBrain,
@@ -48,8 +55,8 @@ claude --plugin-dir ./plugins/crystalbrain
 
 | Setting | Where it comes from, first found wins |
 | --- | --- |
-| API key (Connections › API keys in CrystalBrain, starts with `mp_`) | `CRYSTALBRAIN_API_KEY`, then the plugin option `api_key` (kept in Claude Code's credential store), then `apiKey` in `~/.config/crystalbrain/config.json` |
-| End user (ID or name; empty: your own memory) | `CRYSTALBRAIN_USER`, then the plugin option `user`, then `user` in the config file |
+| API key (Connections › API keys in CrystalBrain, or an agent key made on an agent's page in End users; starts with `mp_`) | `CRYSTALBRAIN_API_KEY`, then the plugin option `api_key` (kept in Claude Code's credential store), then `apiKey` in `~/.config/crystalbrain/config.json` |
+| End user (ID or name; empty: your own memory, or with an agent key that agent, the only user such a key accepts) | `CRYSTALBRAIN_USER`, then the plugin option `user`, then `user` in the config file |
 | Server | `CRYSTALBRAIN_URL`, then `url` in the config file, else `https://crystalbrain.ai`. Only `https` is accepted (or `http` to `localhost` and `127.0.0.1`), so the key never travels in clear text |
 
 The key is never written in the hooks or in the plugin's files. To change an option later, use the `/plugin` menu;
@@ -59,12 +66,26 @@ The key is never written in the hooks or in the plugin's files. To change an opt
 environment (recent Node 22 and 24 releases). Without it CrystalBrain cannot be reached: the session start writes one
 `[CrystalBrain]` line, failed sends go to `~/.crystalbrain/errors.log`, and the session goes on without memory.
 
+## Rules
+
+A rule is set on a constraint, on its page in the dashboard: a tool (`Bash`, `Edit|Write`, `mcp__*github*__create_issue`),
+an optional pattern looked for in the call (the command, the file's path, the URL, else the tool's arguments), and what
+to do: refuse the call, or ask you first. The rules reach the agents that read the constraint's brain.
+
+- **Before each tool call**, the hook reads the call's arguments on this machine to check them against your rules. It
+  never writes them anywhere and never sends them.
+- A refused call does not run: Claude reads the constraint's title and text and is told not to work around it. For a
+  rule that asks, Claude Code shows the confirmation prompt with the constraint's title (in `-p`, the call is refused).
+- If the copy of the rules cannot be read, the call goes through, a line goes to `~/.crystalbrain/errors.log` and
+  Claude Code shows `CrystalBrain rules were not applied: …` once per session.
+- The check starts Node for every tool call (about 30 ms), with or without rules.
+
 ## What is sent
 
 | When | Sent to CrystalBrain | Never sent |
 | --- | --- | --- |
 | Session start | The project folder's name (not its path), the end user, the model | Files, prompts |
-| Each tool call | The tool's name and MCP server, whether it succeeded, its duration, for a failure the first line of its error (for a command, `Exit code N`), the session, turn and call IDs, the sub-agent's name, the model | The tool's arguments and results, commands, command output, file contents |
+| Each tool call | The tool's name and MCP server, whether it succeeded, its duration, for a failure the first line of its error (for a command, `Exit code N`), the session, turn and call IDs, the sub-agent's name, the model; when a rule refused the call or asked about it, that decision (`deny` or `ask`) and the ID of the constraint that carries the rule | The tool's arguments and results, commands, command output, file contents, what a rule matched in the call |
 | Before a compaction, at the end | The new turns of the conversation (at most the last 8 messages, 8,000 characters), sent only when you typed a message of 40 characters or more | Tool calls and their results, the turns already sent, Claude Code's compaction summary |
 
 Keys, tokens, passwords (also in variables such as `DB_PASSWORD=…` and in JSON keys such as `"api_key": "…"`),
@@ -75,8 +96,11 @@ memory.
 
 Local files: `~/.crystalbrain` (mode 700, files 600). Its `sessions` folder holds each session's model and how far its
 conversation was sent (kept 30 days, as long as Claude Code keeps a transcript by default, so a resumed session never
-sends the same turns again), the tool calls not sent yet and the work handed to a background send (deleted once sent;
-those of a session that crashed are deleted after 7 days). A failed send is written to `~/.crystalbrain/errors.log`
+sends the same turns again), the tool calls not sent yet with the rules' decisions and the work handed to a background
+send (deleted once sent; those of a session that crashed are deleted after 7 days). Its `rules` folder holds the copy of
+your rules that the last session start received, one file per server, key and end user: the titles and texts of your
+constraints that carry a rule, with each rule. It is replaced at each session start that reaches CrystalBrain and is
+never deleted by age, since an old copy is better than none. A failed send is written to `~/.crystalbrain/errors.log`
 and not retried.
 
 ## Uninstall
@@ -86,7 +110,8 @@ claude plugin uninstall crystalbrain@crystalbrain
 claude plugin marketplace remove crystalbrain
 ```
 
-(or the same from the `/plugin` menu in Claude Code), then delete `~/.crystalbrain/sessions`.
+(or the same from the `/plugin` menu in Claude Code), then delete `~/.crystalbrain/sessions` and
+`~/.crystalbrain/rules` (the copy of your rules: keep it if the installer's hooks for Codex still use it).
 `~/.config/crystalbrain/config.json` holds your key only if you wrote it there or used the installer.
 
 ## Source

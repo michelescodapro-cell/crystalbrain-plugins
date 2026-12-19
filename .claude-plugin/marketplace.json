@@ -6,7 +6,8 @@
     {
       "name": "crystalbrain",
       "source": "./plugins/crystalbrain",
-      "description": "CrystalBrain memory for Claude Code: standing rules and ongoing work at session start, tool-call traces, the conversation kept before compaction and at the end."
+      "version": "0.2.0",
+      "description": "CrystalBrain memory for Claude Code: standing rules and ongoing work at session start, rules on the user's constraints checked on this machine before each tool call (arguments never written or sent; the rules' titles and texts kept in ~/.crystalbrain/rules), tool-call traces with the rules' decisions and their constraints' IDs, the conversation kept before compaction and at the end."
     }
   ]
 }

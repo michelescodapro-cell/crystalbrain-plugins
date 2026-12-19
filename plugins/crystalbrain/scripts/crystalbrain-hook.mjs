@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 // CrystalBrain hooks for coding agents (Claude Code, Codex). One file, no dependency, Node 18 or later.
 //   start    SessionStart: adds the user's session context (standing rules, profile card, ongoing work on the project)
+//            and keeps a copy of the rules set on their constraints (~/.crystalbrain/rules)
+//   pre      PreToolUse: checks the call against that copy, on this machine, before it runs: a rule refuses it (deny) or
+//            has the person confirm it (ask; in Codex, which cannot ask, a deny). Appends the decision to the buffer.
+//            No network.
 //   trace    PostToolUse, PostToolUseFailure: appends the call (name, outcome, duration, first line of an error; never
 //            arguments, results or command output) to a local buffer. No network.
 //   flush    Stop: a detached process sends the buffer
@@ -8,13 +12,21 @@
 //   end      SessionEnd: reads the new end of the conversation; a detached process sends it with the buffer
 //   send <file>, finish <file>: the detached processes (finish runs the work of flush and end)
 // The agent passes the event as JSON on stdin. Installed by https://crystalbrain.ai/hooks/install.sh, or shipped by the
-// CrystalBrain plugin for Claude Code (same file). Never blocks the agent: on any problem it writes one line to stderr
-// and exits 0. Settings: CRYSTALBRAIN_API_KEY, CRYSTALBRAIN_URL, CRYSTALBRAIN_USER (the plugin's options
-// CLAUDE_PLUGIN_OPTION_API_KEY and CLAUDE_PLUGIN_OPTION_USER come next), else ~/.config/crystalbrain/config.json
-// ({ "apiKey": "mp_…", "url": "https://crystalbrain.ai", "user": "…" }).
+// CrystalBrain plugin for Claude Code (same file). Only a rule blocks a call: on any problem of its own the hook writes
+// one line to stderr (pre: one line to ~/.crystalbrain/errors.log and a message to the person, once per session) and
+// exits 0, and the call goes through. Settings: CRYSTALBRAIN_API_KEY, CRYSTALBRAIN_URL, CRYSTALBRAIN_USER (the
+// plugin's options CLAUDE_PLUGIN_OPTION_API_KEY and CLAUDE_PLUGIN_OPTION_USER come next), else
+// ~/.config/crystalbrain/config.json ({ "apiKey": "mp_…", "url": "https://crystalbrain.ai", "user": "…" }).
 // Local files, in ~/.crystalbrain/sessions (0700, files 0600): <agent>-<session>.json (model, sent mark; kept 30 days),
 // <agent>-<session>-<settings>.jsonl (the trace buffer), .sending files (a buffer being sent) and .job files (what a
-// detached process sends); those are deleted after 7 days.
+// detached process sends); those are deleted after 7 days. In ~/.crystalbrain/rules (0700, files 0600):
+// <settings>.json, the rules received by the last session start with these settings, never deleted by the hook.
+// What the rules mean for privacy:
+// - Before each tool call, pre checks the user's rules on this machine. It reads the tool's arguments to do so, and
+//   never writes or sends them.
+// - A trace holds the same fields with or without rules (never arguments, results or command output), plus a rule's
+//   decision (deny or ask) and the ID of the constraint that carries the rule.
+// - ~/.crystalbrain/rules keeps the titles and texts of the user's constraints that carry a rule.
 
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -34,7 +46,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const AGENTS = { "claude-code": "Claude Code", codex: "Codex" };
@@ -139,25 +151,333 @@ export function traceOf(event, agent, now) {
   };
 }
 
-// The POST /api/v1/tool-calls jobs for buffered calls: a call reported twice is sent once (an error wins over ok), the
-// session's model fills calls without one, 100 calls per request.
-export function batches(rows, { user, agent, model }) {
-  const calls = [];
-  const at = new Map();
-  for (const r of rows) {
-    const c = r.model || !model ? r : { ...r, model };
-    const key = c.session_id && c.tool_use_id ? `${c.session_id}\n${c.tool_use_id}` : null;
-    const i = key ? at.get(key) : undefined;
-    if (i === undefined) {
-      if (key) at.set(key, calls.length);
-      calls.push(c);
-    } else if (c.status === "error" && calls[i].status !== "error") calls[i] = c;
+// The reports of one call merged into one, as mergeReports() in lib/traceRules.ts: a rule's decision (pre: a policy, no
+// status) gives policy and policy_rule_id; the call's outcome (trace; a Codex outcome has no status but no policy either)
+// gives everything else, status, error, duration_ms, called_at (the end of the call), tool, turn_id and agent included.
+// Between outcomes the first one is kept, an error report always winning over another one. Without an outcome, the
+// first report.
+function mergeReports(reports) {
+  if (reports.length === 1) return reports[0];
+  let outcome;
+  for (const r of reports) {
+    if (r.policy && !r.status) continue; // a bare decision
+    if (!outcome || (r.status === "error" && outcome.status !== "error")) outcome = r;
   }
+  const decision = reports.find((r) => r.policy);
+  const base = outcome ?? reports[0];
+  if (!decision || decision === base) return base;
+  const merged = { ...base, policy: decision.policy };
+  if (decision.policy_rule_id) merged.policy_rule_id = decision.policy_rule_id;
+  else delete merged.policy_rule_id;
+  return merged;
+}
+
+// Calls without the ones reported twice: the reports with the same session_id and tool_use_id become one, in the place
+// of the first (mergeReports). Calls without both IDs are kept. Same as dedupeCalls() in lib/traceRules.ts
+// (tests/hookParity.test.ts).
+export function dedupeCalls(calls) {
+  const groups = [];
+  const at = new Map();
+  for (const c of calls) {
+    const key = c.session_id && c.tool_use_id ? `${c.session_id}\n${c.tool_use_id}` : null;
+    const i = key === null ? undefined : at.get(key);
+    if (i === undefined) {
+      if (key !== null) at.set(key, groups.length);
+      groups.push([c]);
+    } else groups[i].push(c);
+  }
+  return groups.map(mergeReports);
+}
+
+// The POST /api/v1/tool-calls jobs for buffered calls: a call reported twice is sent once (dedupeCalls: a rule's decision
+// and the outcome merged, an error winning over ok), the session's model fills calls without one, 100 calls per request.
+export function batches(rows, { user, agent, model }) {
+  const calls = dedupeCalls(rows.map((r) => (r.model || !model ? r : { ...r, model })));
   const jobs = [];
   for (let i = 0; i < calls.length; i += BATCH) {
     jobs.push({ path: "/api/v1/tool-calls", body: { app: agent, user, calls: calls.slice(i, i + BATCH) } });
   }
   return jobs;
+}
+
+/* ---------- rules (docs/harness-lot2-spec.md § 4 and § 8) ---------- */
+
+// Rules on constraints, enforced before each tool call: their matching, decision and reasons. The block between the two
+// "hook copy" marks is lib/policyRules.ts's, word for word, without its TypeScript types (tests/hookParity.test.ts
+// compares the two texts and runs both on the same cases). A rule is { id, title, text, tool, match, effect,
+// valid_until, brain }, as the context pack's rules[] gives it.
+
+// ---- hook copy: begin (lib/policyRules.ts) ----
+
+export const RULE_TEXT_MAX = 300; // characters of a constraint's text in the pack and in a deny reason
+
+// An alternative written as a name on the left also covers the tools on the right: Monitor runs a command as Bash does,
+// PowerShell replaces Bash on Windows without Git Bash, Codex edits files with apply_patch and starts agents with
+// spawn_agent (its own hook matchers treat Edit, Write and Agent the same way). Codex reports its shell commands as Bash.
+export const TOOL_ALIASES = {
+  Bash: ["Monitor", "PowerShell"],
+  Edit: ["apply_patch"],
+  Write: ["apply_patch"],
+  Agent: ["spawn_agent"],
+};
+
+const SHELL_TOOLS = ["Bash", "PowerShell", "Monitor"]; // subject: tool_input.command
+const PATH_TOOLS = ["Read", "Write", "Edit", "NotebookEdit"]; // subject: tool_input.file_path, else notebook_path
+const PATCH_HEADERS = ["*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:"]; // apply_patch paths
+
+// One alternative of a rule's tool against the whole name: the name starts with the first piece and ends with the last
+// one, is at least as long as both, and the pieces in between are found from left to right, between those two.
+// Case-sensitive. Without *, the name itself.
+function globMatches(glob, name) {
+  const pieces = glob.split("*");
+  if (pieces.length === 1) return glob === name;
+  const first = pieces[0];
+  const last = pieces[pieces.length - 1];
+  if (name.length < first.length + last.length || !name.startsWith(first) || !name.endsWith(last)) return false;
+  const end = name.length - last.length;
+  let at = first.length;
+  for (const piece of pieces.slice(1, -1)) {
+    if (!piece) continue;
+    const i = name.indexOf(piece, at);
+    if (i < 0 || i + piece.length > end) return false;
+    at = i + piece.length;
+  }
+  return true;
+}
+
+// How a rule's tool covers a tool name: "direct" when an alternative matches the name itself, "alias" when it only
+// covers it through TOOL_ALIASES (for apply_patch named as Edit or Write, the subject is then the patch's paths), null
+// when it does not. Spaces around an alternative do not count.
+function coverage(tool, toolName) {
+  let alias = false;
+  for (const part of tool.split("|")) {
+    const alt = part.trim();
+    if (globMatches(alt, toolName)) return "direct";
+    if (Object.hasOwn(TOOL_ALIASES, alt) && TOOL_ALIASES[alt].includes(toolName)) alias = true;
+  }
+  return alias ? "alias" : null;
+}
+
+// Whether a rule's tool covers a tool name, directly or through an alias. * alone covers every tool, MCP tools of
+// plugins (mcp__plugin_<plugin>_<server>__<tool>) included.
+export function toolMatches(tool, toolName) {
+  return coverage(tool, toolName) !== null;
+}
+
+// A rule's match against a subject already lower-cased: each piece between the * is found from left to right, anywhere.
+function matchLower(match, text) {
+  let at = 0;
+  for (const piece of match.split("*")) {
+    if (!piece) continue;
+    const i = text.indexOf(piece, at);
+    if (i < 0) return false;
+    at = i + piece.length;
+  }
+  return true;
+}
+
+// Whether a rule's match is found in a subject: anywhere in it, case ignored, * standing for any characters, every other
+// character literal. A match of only * (or empty) is found in any subject.
+export function matchSubject(match, subject) {
+  return matchLower(match.toLowerCase(), subject.toLowerCase());
+}
+
+// A path with Windows separators written with /, so that */.ssh/* matches C:\Users\x\.ssh\id_rsa.
+function slashes(path) {
+  return path.replaceAll("\\", "/");
+}
+
+// The files an apply_patch (Codex) touches: the paths of its *** Add File:, *** Update File:, *** Delete File: and
+// *** Move to: lines, written with /, one per line.
+export function patchPaths(patch) {
+  const paths = [];
+  for (const line of patch.split(/\r?\n/)) {
+    const l = line.trim();
+    const header = PATCH_HEADERS.find((h) => l.startsWith(h));
+    if (header) paths.push(slashes(l.slice(header.length).trim()));
+  }
+  return paths.join("\n");
+}
+
+// The subject of a call and whether it is the JSON of its input (the match is then also tried on a copy where each \\
+// is /, for Windows paths inside it).
+function subject(toolName, toolInput, asAlias) {
+  if (toolInput === null || toolInput === undefined) return { text: "", json: false };
+  const field = (...names) => {
+    if (typeof toolInput !== "object") return null;
+    for (const name of names) {
+      const value = toolInput[name];
+      if (typeof value === "string") return value;
+    }
+    return null;
+  };
+  if (toolName === "apply_patch") {
+    const patch = typeof toolInput === "string" ? toolInput : (field("command") ?? "");
+    return { text: asAlias ? patchPaths(patch) : patch, json: false };
+  }
+  if (typeof toolInput === "string") return { text: toolInput, json: false };
+  if (SHELL_TOOLS.includes(toolName)) {
+    const command = field("command");
+    if (command !== null) return { text: command, json: false };
+    // A Monitor WebSocket watch has ws instead of command: its JSON below.
+  } else if (PATH_TOOLS.includes(toolName)) {
+    return { text: slashes(field("file_path") ?? field("notebook_path") ?? ""), json: false };
+  } else if (toolName === "WebFetch") {
+    return { text: field("url") ?? "", json: false };
+  } else if (toolName === "WebSearch") {
+    return { text: field("query") ?? "", json: false };
+  }
+  return { text: JSON.stringify(toolInput) ?? "", json: true };
+}
+
+// What a rule's match is looked for in, chosen by the tool's name, never by the fields present (an MCP tool with a
+// query argument is not WebSearch):
+//   Bash, PowerShell, Monitor (Codex shell commands arrive as Bash)   tool_input.command
+//   Read, Write, Edit, NotebookEdit                                    file_path, else notebook_path, \ written /
+//   WebFetch: url. WebSearch: query.
+//   apply_patch (Codex)   the whole patch (tool_input.command); when the rule names it as Edit or Write (asAlias), only
+//                         its paths (patchPaths)
+//   any other tool, every mcp__… included                             JSON.stringify(tool_input)
+// A text tool_input is taken as it is; a null or absent one gives "".
+export function subjectOf(toolName, toolInput, asAlias = false) {
+  return subject(toolName, toolInput, asAlias).text;
+}
+
+// A rule past its "Stop using after" instant no longer applies, as its constraint is no longer returned (valid while
+// valid_until > now, lib/contextPack.ts). A date the hook cannot read keeps the rule.
+function expired(rule, now) {
+  return Boolean(rule.valid_until) && Date.parse(String(rule.valid_until)) <= now;
+}
+
+// The rule that applies to a tool call, or null (the runtime's usual permissions then apply). Rules past their
+// valid_until are skipped; a deny wins over an ask; between rules of the same effect the oldest constraint wins (the
+// array's order). Entries that are not rules are skipped. The subject is computed once, and only when a rule covering
+// the tool has a match. A match with a \ is also tried with each \ written /, as the subject writes Windows paths
+// with / (C:\Users\x\.ssh\* then matches the Read of C:\Users\x\.ssh\id_rsa); the match as written is tried too,
+// for a PowerShell command, which keeps its \.
+export function decide(rules, toolName, toolInput, now = Date.now()) {
+  if (!Array.isArray(rules) || typeof toolName !== "string") return null;
+  const t = typeof now === "number" ? now : now.getTime();
+  const cache = {};
+  const texts = (asAlias) => {
+    const key = asAlias ? "alias" : "direct";
+    if (!cache[key]) {
+      const s = subject(toolName, toolInput, asAlias);
+      const text = s.text.toLowerCase();
+      const copy = s.json ? text.replaceAll("\\\\", "/") : text;
+      cache[key] = copy === text ? [text] : [text, copy];
+    }
+    return cache[key];
+  };
+  let ask = null;
+  for (const rule of rules) {
+    if (!rule || typeof rule.tool !== "string" || (rule.effect !== "deny" && rule.effect !== "ask")) continue;
+    if (ask && rule.effect === "ask") continue; // an older ask already applies: only a deny can still win
+    if (expired(rule, t)) continue;
+    const how = coverage(rule.tool, toolName);
+    if (how === null) continue;
+    const match = typeof rule.match === "string" ? rule.match.toLowerCase() : "";
+    const slashed = match.includes("\\") ? slashes(match) : null;
+    if (match && !texts(how === "alias").some((text) => matchLower(match, text) || (slashed !== null && matchLower(slashed, text)))) continue;
+    if (rule.effect === "deny") return { effect: "deny", rule };
+    ask = rule;
+  }
+  return ask ? { effect: "ask", rule: ask } : null;
+}
+
+// A constraint's text as the pack sends it and a deny reason quotes it: trimmed, cut to RULE_TEXT_MAX characters with
+// "…", never inside a character outside the BMP.
+export function cutRuleText(text) {
+  const t = typeof text === "string" ? text.trim() : "";
+  return t.length > RULE_TEXT_MAX ? `${t.slice(0, RULE_TEXT_MAX - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : t;
+}
+
+// The reason of a deny, which Claude reads: the constraint's title and text, and not to work around it. A full stop
+// ends the text when it has none.
+export function denyReason(rule) {
+  const text = cutRuleText(rule.text);
+  const sentence = text && !/[.!?…]$/.test(text) ? `${text}.` : text;
+  return [`Blocked by a CrystalBrain rule: "${rule.title}".`, sentence, "Do not retry it another way; tell the user."].filter(Boolean).join(" ");
+}
+
+// The reason of an ask, which the person sees in the permission prompt.
+export function askReason(rule) {
+  return `CrystalBrain rule: "${rule.title}"`;
+}
+
+// ---- hook copy: end ----
+
+// The copy of the rules, one file per settings (fingerprint): a copy never applies to another workspace or end user, and
+// Claude Code and Codex share it on one machine. Not in sessions/ and never swept by age: an old copy is better than
+// none (with none, nothing is blocked); rules past their valid_until are skipped by decide().
+function rulesFile(cfg) {
+  return join(homedir(), ".crystalbrain", "rules", `${fingerprint(cfg)}.json`);
+}
+
+// { fetched_at, rules }, written to a temp file then renamed: a pre running meanwhile reads the old copy or the new one,
+// never half of one.
+export function writeRules(cfg, rules, now = new Date()) {
+  const file = rulesFile(cfg);
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(`${file}.${process.pid}.tmp`, JSON.stringify({ fetched_at: now.toISOString(), rules }), { mode: 0o600 });
+  renameSync(`${file}.${process.pid}.tmp`, file);
+}
+
+// The copy's rules, or null when there is none (no session started with these settings yet). A file that is not a copy
+// throws: pre reports it.
+export function readRules(cfg) {
+  const file = rulesFile(cfg);
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`the rules copy ${file} cannot be read (${err instanceof Error ? err.message : String(err)})`);
+  }
+  if (!Array.isArray(data?.rules)) throw new Error(`the rules copy ${file} holds no rules list`);
+  return data.rules;
+}
+
+// Codex reads an ask but cannot ask anyone: it would let the call through. There an ask refuses the call, and the trace
+// carries deny, the decision applied (docs/harness-lot2-spec.md Q2).
+export function codexAskReason(rule) {
+  return `Blocked: the CrystalBrain rule "${rule.title}" needs a person's confirmation, which Codex cannot ask for. Do not retry it another way; tell the user.`;
+}
+
+// What pre prints for a decision (Claude Code and Codex read the same PreToolUse output), and the decision applied.
+export function preOutput(decision, agent) {
+  const codexAsk = agent === "codex" && decision.effect === "ask";
+  const effect = codexAsk ? "deny" : decision.effect;
+  const reason = codexAsk ? codexAskReason(decision.rule) : effect === "deny" ? denyReason(decision.rule) : askReason(decision.rule);
+  return { effect, output: { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: effect, permissionDecisionReason: reason } } };
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// The trace of a rule's decision, from an allow-list of fields as traceOf: never tool_input, nor the subject the rule
+// matched. When the call runs, its outcome is merged with it before sending (dedupeCalls). A CrystalBrain tool's
+// decision is kept too: the call it refused never reached CrystalBrain's read log.
+export function decisionOf(event, agent, effect, rule, now) {
+  const name = String(event.tool_name || "");
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  const server = event.mcp_server?.name || m?.[1];
+  return {
+    tool: clip(m?.[2] ?? name, 120),
+    mcp_server: (server && clip(server, 120)) || undefined,
+    session_id: event.session_id ? clip(sessionRef(agent, event.session_id), 200) : undefined,
+    turn_id: field(event.prompt_id, 200) || field(event.turn_id, 200),
+    tool_use_id: field(event.tool_use_id, 200),
+    agent: field(event.agent_type, 120),
+    called_at: now.toISOString(), // when the rule decided; the outcome's (the end of the call) replaces it
+    policy: effect,
+    policy_rule_id: typeof rule?.id === "string" && UUID.test(rule.id) ? rule.id : undefined, // a bad ID would get the batch refused
+  };
 }
 
 // The whole lines of a transcript, read as bytes so the sent mark stays a byte position. buf holds the file's bytes
@@ -294,10 +614,13 @@ export function tempFile(data) {
   return file;
 }
 
+// The event, decoded as a whole: a character split between two reads of the pipe (64 KiB each) stays whole, so a rule's
+// match with a non-ASCII character still finds it.
 async function readStdin() {
   if (process.stdin.isTTY) return {};
-  let data = "";
-  for await (const chunk of process.stdin) data += chunk;
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  const data = Buffer.concat(chunks).toString("utf8");
   try {
     return JSON.parse(data || "{}");
   } catch {
@@ -421,7 +744,8 @@ async function start(cfg, event, agent) {
     }
   }
   if (event.model) writeState(agent, event, { ...readState(agent, event), model: event.model }); // tool events carry none
-  if (event.source === "resume" || event.source === "fork") return; // the earlier context is already in the conversation
+  // The earlier context is already in the conversation, and the rules copy stays the last session's.
+  if (event.source === "resume" || event.source === "fork") return;
   const r = await post(
     cfg,
     "/api/v1/context-pack",
@@ -429,8 +753,53 @@ async function start(cfg, event, agent) {
     { user: cfg.user, app: agent, model: event.model || undefined, project: basename(event.cwd || process.cwd()) || undefined, budget_tokens: 2000 },
     event.source === "compact" ? 4000 : 8000, // after a compaction the agent is mid-task: wait less
   );
+  // A computed pack always holds rules (empty when none): the copy is replaced. Without it (a degraded pack over the
+  // quota; an error, a timeout or a 403 threw above), the last copy stays.
+  if (Array.isArray(r?.rules)) {
+    try {
+      writeRules(cfg, r.rules);
+    } catch (err) {
+      logError(`rules copy not written: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   const text = contextText(r);
   if (text) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } }));
+}
+
+// PreToolUse: the rules copy decides, on this machine, without network. Nothing is printed when no rule applies (the
+// runtime's usual permissions then apply) or when there is no copy, or an empty one (with none, nothing is blocked).
+// Settings come here, not in main: without a key there is simply no copy, and wrong settings are reported as below.
+async function pre(event, agent) {
+  let cfg, d;
+  const now = new Date();
+  try {
+    cfg = settings();
+    const rules = readRules(cfg);
+    if (!rules?.length || typeof event.tool_name !== "string" || !event.tool_name) return;
+    d = decide(rules, event.tool_name, event.tool_input, now);
+  } catch (err) {
+    rulesFailed(agent, event, err);
+    return;
+  }
+  if (!d) return;
+  const { effect, output } = preOutput(d, agent);
+  process.stdout.write(JSON.stringify(output));
+  try {
+    appendFileSync(join(sessionsDir(), `${sessionName(agent, event)}-${fingerprint(cfg)}.jsonl`), `${JSON.stringify(decisionOf(event, agent, effect, d.rule, now))}\n`, { mode: 0o600 });
+  } catch (err) {
+    logError(`pre: the decision was applied but not kept for the trace: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+// A rules check that failed (a copy that cannot be read, wrong settings, a bug): the call goes through, and the person is
+// told once per session, with one line in errors.log. The mark is in the session's state, read only on this path.
+function rulesFailed(agent, event, err) {
+  const state = readState(agent, event);
+  if (state.rulesFailed) return;
+  writeState(agent, event, { ...state, rulesFailed: true });
+  const message = err instanceof Error ? err.message : String(err);
+  logError(`pre failed: ${message}`);
+  process.stdout.write(JSON.stringify({ systemMessage: `CrystalBrain rules were not applied: ${message}` }));
 }
 
 function trace(cfg, event, agent) {
@@ -466,14 +835,15 @@ async function send(cfg, file) {
   await postAll(cfg, Array.isArray(data) ? data : [{ path: "/api/v1/save", body: data }]);
 }
 
-const MODES = ["start", "trace", "flush", "compact", "end", "send", "finish"];
+const MODES = ["start", "pre", "trace", "flush", "compact", "end", "send", "finish"];
 
 export async function main(argv = process.argv.slice(2)) {
   const mode = argv[0];
   const agentAt = argv.indexOf("--agent");
   const agent = agentAt >= 0 && argv[agentAt + 1] ? argv[agentAt + 1] : "claude-code";
   try {
-    if (!MODES.includes(mode)) throw new Error(`unknown mode "${mode}": use start, trace, flush, compact or end`);
+    if (!MODES.includes(mode)) throw new Error(`unknown mode "${mode}": use start, pre, trace, flush, compact or end`);
+    if (mode === "pre") return await pre(await readStdin(), agent); // reports its own problems
     const cfg = settings();
     if (!cfg.apiKey) throw new Error("no API key: run the installer again or set CRYSTALBRAIN_API_KEY");
     if (mode === "send") return await send(cfg, argv[1]);
