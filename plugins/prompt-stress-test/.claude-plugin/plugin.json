@@ -1,0 +1,10 @@
+{
+  "name": "prompt-stress-test",
+  "version": "0.1.0",
+  "description": "Tests a prompt on inputs written to break it: isolated runs, checks by code, blind judges, then the smallest fix, checked again on inputs it has never seen. No account; runs on your own agent.",
+  "author": { "name": "CrystalBrain" },
+  "homepage": "https://crystalbrain.ai/futurebrain",
+  "repository": "https://github.com/michelescodapro-cell/crystalbrain-plugins",
+  "license": "MIT",
+  "keywords": ["prompt", "testing", "evaluation", "stress-test", "system-prompt"]
+}

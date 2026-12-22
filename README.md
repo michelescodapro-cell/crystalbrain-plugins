@@ -114,6 +114,73 @@ claude plugin marketplace remove crystalbrain
 `~/.crystalbrain/rules` (the copy of your rules: keep it if the installer's hooks for Codex still use it).
 `~/.config/crystalbrain/config.json` holds your key only if you wrote it there or used the installer.
 
+## Free skills
+
+These plugins need no CrystalBrain account and add no hook. Their scripts send nothing over the network. Each one ends its
+work with one link to one of our apps, tagged `utm_source=<skill>` so that we know the visit came from the skill.
+
+In Claude Code, add the marketplace once, then install the skill you want. With another agent, use the `npx` command.
+
+```
+/plugin marketplace add michelescodapro-cell/crystalbrain-plugins
+```
+
+### memory-audit
+
+Compares what each of your coding agents (Claude Code and its auto memory, Codex, Cursor, Copilot, Gemini, Windsurf,
+Cline) really loads about a project. It finds contradictions, stale facts, rules an agent never sees, and files that do
+not load. A script lists the files and checks paths, commands and lockfiles; your agent compares the rules. It only
+reads files, and changes one only when you say which fixes to apply.
+
+For Claude Code's own files alone, its built-in `/doctor prompt-audit` is enough.
+
+```
+/plugin install memory-audit@crystalbrain
+```
+
+```
+npx skills add michelescodapro-cell/crystalbrain-plugins --skill memory-audit
+```
+
+Then ask: "Audit my agents' memory" or "Why do Cursor and Claude behave differently here?".
+
+### prompt-stress-test
+
+Tests a prompt on a dozen inputs written to break it: missing data, contradictions, noise, another language, an
+instruction hidden in the input. Each input runs twice in a separate agent, and judges who have not seen the prompt score
+the outputs. Each failure is traced to a line of the prompt. The fix is then checked on inputs kept aside. It uses your
+own agent's plan: about 24 short runs and a few judges, and 40 more runs or so with the fix.
+
+```
+/plugin install prompt-stress-test@crystalbrain
+```
+
+```
+npx skills add michelescodapro-cell/crystalbrain-plugins --skill prompt-stress-test
+```
+
+Then ask: "Stress test this prompt" or "Is this system prompt ready for production?".
+
+### anonymize-local
+
+Masks names, contact details, identifiers and secrets in text files before you give them to a cloud AI, then puts the real
+values back in the answer. A script (Node 18 or later, no dependency) finds structured data by pattern, and a local AI
+(Ollama, LM Studio, llama.cpp) finds names. The script connects to this machine only, refuses Ollama's cloud models, and
+never prints a masked value, so that an agent running it learns nothing. The originals stay in `~/.anonymize-local`.
+
+No tool finds everything: read the masked copy before you send it. With the originals kept, the result is pseudonymized,
+not anonymous, in the sense of the GDPR.
+
+```
+/plugin install anonymize-local@crystalbrain
+```
+
+```
+npx skills add michelescodapro-cell/crystalbrain-plugins --skill anonymize-local
+```
+
+Then ask: "Anonymize contract.txt before I give it to ChatGPT". Give the path of the file; do not attach it.
+
 ## Source
 
 This folder mirrors `integrations/claude-code/` of CrystalBrain's repository. `plugins/crystalbrain/scripts/crystalbrain-hook.mjs`
