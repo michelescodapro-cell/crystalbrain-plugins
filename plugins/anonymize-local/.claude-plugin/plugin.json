@@ -1,6 +1,6 @@
 {
   "name": "anonymize-local",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Masks names, contact details, identifiers and secrets in text files with a script and a local AI (Ollama, LM Studio, llama.cpp), before you give them to a cloud AI, then puts the real values back in the answer. The text never leaves your machine.",
   "author": { "name": "CrystalBrain" },
   "homepage": "https://crystalbrain.ai/privatebrain",

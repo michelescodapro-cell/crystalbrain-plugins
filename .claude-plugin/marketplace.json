@@ -12,19 +12,19 @@
     {
       "name": "memory-audit",
       "source": "./plugins/memory-audit",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "description": "Compares what each of your coding agents (Claude Code, Codex, Cursor, Copilot, Gemini, Windsurf, Cline) really loads about a project: contradictions, stale facts, rules an agent never sees, files that do not load. Read-only, no account, no network call."
     },
     {
       "name": "prompt-stress-test",
       "source": "./plugins/prompt-stress-test",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Tests a prompt on inputs written to break it: isolated runs, checks by code, blind judges, then the smallest fix, checked again on inputs it has never seen. No account; runs on your own agent."
     },
     {
       "name": "anonymize-local",
       "source": "./plugins/anonymize-local",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Masks names, contact details, identifiers and secrets in text files with a script and a local AI (Ollama, LM Studio, llama.cpp), before you give them to a cloud AI, then puts the real values back in the answer. The text never leaves your machine."
     }
   ]
