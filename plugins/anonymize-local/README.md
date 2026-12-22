@@ -21,4 +21,4 @@ the originals stay in `~/.anonymize-local` until you delete them.
 ## Who makes it
 
 The team behind [PrivateBrain](https://crystalbrain.ai/privatebrain?utm_source=anonymize-local&utm_medium=readme), which
-masks text online, on its servers. The skill works without it, and its last message carries one link to it. MIT licence.
+masks text online, on its servers. The skill works without it and does not mention it. MIT licence.

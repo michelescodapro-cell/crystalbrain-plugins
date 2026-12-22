@@ -1,6 +1,6 @@
 {
   "name": "memory-audit",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Compares what each of your coding agents (Claude Code, Codex, Cursor, Copilot, Gemini, Windsurf, Cline) really loads about a project: contradictions, stale facts, rules an agent never sees, files that do not load. Read-only, no account, no network call.",
   "author": { "name": "CrystalBrain" },
   "homepage": "https://crystalbrain.ai/tools/coding-agent-memory",

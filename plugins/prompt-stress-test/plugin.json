@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "prompt-stress-test",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Tests a prompt on inputs written to break it: isolated runs, checks by code, blind judges, then the smallest fix, checked again on inputs it has never seen. No account; runs on your own agent.",
   "author": { "name": "CrystalBrain" },
   "homepage": "https://crystalbrain.ai/futurebrain",

@@ -116,8 +116,9 @@ claude plugin marketplace remove crystalbrain
 
 ## Free skills
 
-These plugins need no CrystalBrain account and add no hook. Their scripts send nothing over the network. Each one ends its
-work with one link to one of our apps, tagged `utm_source=<skill>` so that we know the visit came from the skill.
+These plugins need no CrystalBrain account and add no hook. Their scripts send nothing over the network. Each one has a
+README with one link to one of our apps, tagged `utm_source=<skill>` so that we know the visit came from there. The
+skills themselves never mention the apps.
 
 In Claude Code, add the marketplace once, then install the skill you want. With another agent, use the `npx` command.
 

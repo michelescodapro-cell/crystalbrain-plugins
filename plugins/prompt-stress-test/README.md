@@ -17,5 +17,5 @@ go to your agent's model provider as in any session, and nowhere else.
 ## Who makes it
 
 The team behind [FutureBrain](https://crystalbrain.ai/futurebrain?utm_source=prompt-stress-test&utm_medium=readme),
-which tests about a hundred variations of a prompt on several models. The skill works without it, and its last message
-carries one link to it. MIT licence.
+which tests about a hundred variations of a prompt on several models. The skill works without it and does not mention
+it. MIT licence.

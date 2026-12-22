@@ -21,4 +21,4 @@ provider sees them as in any session.
 
 The team behind
 [CrystalBrain](https://crystalbrain.ai/tools/coding-agent-memory?utm_source=memory-audit&utm_medium=readme), one memory
-shared by your AI apps and agents. The skill works without it, and its last message carries one link to it. MIT licence.
+shared by your AI apps and agents. The skill works without it and does not mention it. MIT licence.
