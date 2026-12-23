@@ -1,0 +1,17 @@
+{
+  "name": "crystalbrain",
+  "owner": {
+    "name": "CrystalBrain",
+    "email": "contact@crystalbrain.ai"
+  },
+  "metadata": {
+    "description": "CrystalBrain's plugins: one long-term memory for your AI agents."
+  },
+  "plugins": [
+    {
+      "name": "crystalbrain",
+      "source": "plugins/crystalbrain-directory",
+      "description": "Long-term memory for your AI agent: it recalls your preferences, projects, people and past decisions when a request needs them, and saves what you choose to keep. Remote MCP server with OAuth sign-in, and one skill."
+    }
+  ]
+}
