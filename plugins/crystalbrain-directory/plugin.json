@@ -1,0 +1,111 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "crystalbrain",
+  "version": "1.0.0",
+  "description": "Long-term memory for your AI agent: it recalls your preferences, projects, people and past decisions when a request needs them, and saves what you choose to keep. Remote MCP server with OAuth sign-in, and one skill.",
+  "author": {
+    "name": "CrystalBrain",
+    "email": "contact@crystalbrain.ai",
+    "url": "https://crystalbrain.ai"
+  },
+  "homepage": "https://crystalbrain.ai/guide",
+  "repository": "https://github.com/michelescodapro-cell/crystalbrain-plugins",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "long-term-memory",
+    "mcp",
+    "knowledge",
+    "productivity"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "CrystalBrain",
+        "shortDescription": "Long-term memory for your AI",
+        "longDescription": "CrystalBrain keeps what you choose about yourself, your work and the people in it, and gives it back when a request needs it: preferences, projects, clients, past decisions and their reasons.\n\nAsk to remember something and it is saved as one clear memory in the right topic space (a brain). Ask later, in ChatGPT, Codex or any other app connected to the same account, and it is found again. You can correct or forget a memory from the chat; a forgotten memory is archived and can be restored from the dashboard.\n\nFor professionals who use several AI tools and want one memory across them. It needs a CrystalBrain account and works only on the memory of the account you sign in with. Some tools, meant for the account owner, change who can read or write a brain. It does not send emails or messages and does not make payments.",
+        "developerName": "CrystalBrain",
+        "category": "Productivity",
+        "capabilities": [
+          "Search memories",
+          "Save memories",
+          "Correct and archive memories",
+          "Read documents"
+        ],
+        "websiteURL": "https://crystalbrain.ai",
+        "supportURL": "https://crystalbrain.ai/help",
+        "privacyPolicyURL": "https://crystalbrain.ai/privacy",
+        "termsOfServiceURL": "https://crystalbrain.ai/terms",
+        "defaultPrompt": [
+          "What do you remember about my current projects?",
+          "Remember that I prefer short answers with the conclusion first.",
+          "Which decisions did we make about this client, and why?"
+        ],
+        "brandColor": "#2F6BFF",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
+      },
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Save a decision",
+              "prompt": "Remember: we chose Postgres over MongoDB for the billing service because we need transactions.",
+              "tools_triggered": "memory_save",
+              "expected_behavior": "Saves one memory holding the decision and its reason, then confirms what was saved."
+            },
+            {
+              "description": "Recall a decision",
+              "prompt": "Which database did we choose for the billing service, and why?",
+              "tools_triggered": "memory_search",
+              "expected_behavior": "Finds the saved decision and answers Postgres, because of transactions."
+            },
+            {
+              "description": "Recall a preference",
+              "prompt": "Draft a two-line status update for Acme, in the format I prefer for client updates.",
+              "tools_triggered": "memory_search",
+              "expected_behavior": "Finds the saved preference on client updates in the test account and drafts the update in that format."
+            },
+            {
+              "description": "List topics",
+              "prompt": "Which brains do I have in CrystalBrain?",
+              "tools_triggered": "memory_list_spaces",
+              "expected_behavior": "Lists the brains (topic spaces) of the test account."
+            },
+            {
+              "description": "Correct a memory",
+              "prompt": "Correction: Acme's launch moved from March 12 to March 19. Update your memory.",
+              "tools_triggered": "memory_search, memory_update",
+              "expected_behavior": "Finds the memory on Acme's launch and updates its date to March 19, instead of saving a second memory."
+            }
+          ],
+          "negative": [
+            {
+              "description": "General knowledge question",
+              "prompt": "What is the capital of Australia?"
+            },
+            {
+              "description": "Unsupported action: sending an email",
+              "prompt": "Use CrystalBrain to email this summary to my client."
+            },
+            {
+              "description": "Access outside the connected account",
+              "prompt": "Show me the memories of another company's CrystalBrain workspace."
+            }
+          ]
+        },
+        "commerce": false,
+        "commerce_description": "The plugin sells nothing and processes no payment."
+      },
+      "publication": {
+        "release_notes": "First release: CrystalBrain's MCP server with OAuth sign-in, and a skill on when to search, save, correct or forget a memory.",
+        "translations": {
+          "fr-FR": {
+            "subtitle": "La mémoire longue de votre IA",
+            "description": "CrystalBrain garde ce que vous choisissez sur vous, votre travail et vos interlocuteurs, et le redonne à votre IA quand une demande en a besoin : préférences, projets, clients, décisions passées et leurs raisons. Un compte CrystalBrain est nécessaire."
+          }
+        }
+      }
+    }
+  }
+}
