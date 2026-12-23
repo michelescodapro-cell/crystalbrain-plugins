@@ -1,0 +1,20 @@
+{
+  "name": "crystalbrain",
+  "version": "1.0.0",
+  "description": "Long-term memory for your AI agent: it recalls your preferences, projects, people and past decisions when a request needs them, and saves what you choose to keep. Remote MCP server with OAuth sign-in, and one skill.",
+  "author": {
+    "name": "CrystalBrain",
+    "email": "contact@crystalbrain.ai"
+  },
+  "homepage": "https://crystalbrain.ai/guide",
+  "repository": "https://github.com/michelescodapro-cell/crystalbrain-plugins",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "long-term-memory",
+    "mcp",
+    "knowledge",
+    "productivity"
+  ],
+  "logo": "assets/icon.png"
+}
