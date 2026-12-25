@@ -1,9 +1,10 @@
 # CrystalBrain plugin for Claude Code
 
-Memory across Claude Code sessions, kept in [CrystalBrain](https://crystalbrain.ai). The plugin adds hooks, nothing
-else: no MCP server, no skill, no command.
+Memory across Claude Code sessions, kept in [CrystalBrain](https://crystalbrain.ai). The plugin adds hooks and, since
+0.3.0, CrystalBrain's MCP server (see [MCP server](#mcp-server)). No skill, no command.
 
-- **Session start** (also after `/clear` and after a compaction): Claude receives, in one block of about 2,000 tokens,
+- **Session start** (also after `/clear` and after a compaction): Claude receives its CrystalBrain session
+  (`claude-code:<session id>`), which CrystalBrain's MCP tools take as `session_id`, then, in one block of about 2,000 tokens,
   the user's standing rules (constraints), their profile card, the brains read in every search, ongoing work that
   names the project folder (goals, open questions, recent sessions), the latest memories saved in the last 14 days and
   the names of their skills. Only the ongoing work depends on the project; everything else is added whatever the
@@ -55,7 +56,7 @@ claude --plugin-dir ./plugins/crystalbrain
 
 | Setting | Where it comes from, first found wins |
 | --- | --- |
-| API key (Connections › API keys in CrystalBrain, or an agent key made on an agent's page in End users; starts with `mp_`) | `CRYSTALBRAIN_API_KEY`, then the plugin option `api_key` (kept in Claude Code's credential store), then `apiKey` in `~/.config/crystalbrain/config.json` |
+| API key (a personal session key from Connections › API keys for your own memory, or an agent key made on an agent's page in End users; starts with `mp_`. Not a workspace key: an agent on this machine could read it and act as the workspace owner) | `CRYSTALBRAIN_API_KEY`, then the plugin option `api_key` (kept in Claude Code's credential store), then `apiKey` in `~/.config/crystalbrain/config.json` |
 | End user (ID or name; empty: your own memory, or with an agent key that agent, the only user such a key accepts) | `CRYSTALBRAIN_USER`, then the plugin option `user`, then `user` in the config file |
 | Server | `CRYSTALBRAIN_URL`, then `url` in the config file, else `https://crystalbrain.ai`. Only `https` is accepted (or `http` to `localhost` and `127.0.0.1`), so the key never travels in clear text |
 
@@ -65,6 +66,21 @@ The key is never written in the hooks or in the plugin's files. To change an opt
 **Behind a corporate proxy**, Node's `fetch` ignores `HTTPS_PROXY` unless `NODE_USE_ENV_PROXY=1` is set in Claude Code's
 environment (recent Node 22 and 24 releases). Without it CrystalBrain cannot be reached: the session start writes one
 `[CrystalBrain]` line, failed sends go to `~/.crystalbrain/errors.log`, and the session goes on without memory.
+
+## MCP server
+
+Since 0.3.0 the plugin also connects Claude to CrystalBrain's MCP server (`https://crystalbrain.ai/api/mcp`), so that it
+can search memory on demand and use CrystalBrain's other tools.
+
+- The MCP server needs a personal session key (Connections › API keys, for your own memory) or an agent key (an agent's
+  page in End users, section "Keys of this agent"): enter it as the plugin's `api_key` option. A workspace key works
+  for the hooks but is refused by the MCP server, which then shows as failed in `/mcp`; the hooks are not affected.
+  Avoid it anyway: an agent on your machine can read it and act as the workspace owner.
+- The MCP server reads only the plugin option `api_key`, not `CRYSTALBRAIN_API_KEY` nor the config file. With the
+  option empty, the server shows as failed and nothing else changes.
+- If you already added CrystalBrain as a connector (claude.ai or `claude mcp add`), Claude sees CrystalBrain's tools
+  twice: disable one of them in `/mcp`.
+- Calls to these tools are not traced by the hooks: CrystalBrain already logs them.
 
 ## Rules
 
@@ -84,7 +100,7 @@ to do: refuse the call, or ask you first. The rules reach the agents that read t
 
 | When | Sent to CrystalBrain | Never sent |
 | --- | --- | --- |
-| Session start | The project folder's name (not its path), the end user, the model | Files, prompts |
+| Session start | The project folder's name (not its path), the end user, the model (the session line Claude receives is written on this machine, nothing more is sent) | Files, prompts |
 | Each tool call | The tool's name and MCP server, whether it succeeded, its duration, for a failure the first line of its error (for a command, `Exit code N`), the session, turn and call IDs, the sub-agent's name, the model; when a rule refused the call or asked about it, that decision (`deny` or `ask`) and the ID of the constraint that carries the rule | The tool's arguments and results, commands, command output, file contents, what a rule matched in the call |
 | Before a compaction, at the end | The new turns of the conversation (at most the last 8 messages, 8,000 characters), sent only when you typed a message of 40 characters or more | Tool calls and their results, the turns already sent, Claude Code's compaction summary |
 

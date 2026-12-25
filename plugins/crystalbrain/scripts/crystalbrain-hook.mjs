@@ -49,7 +49,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const AGENTS = { "claude-code": "Claude Code", codex: "Codex" };
+const AGENTS = { "claude-code": "Claude Code", codex: "Codex", cursor: "Cursor" };
 const TAIL_TURNS = 8; // the last messages sent at the end of a session
 const TURN_CHARS = 1500;
 const TAIL_CHARS = 8000;
@@ -493,9 +493,17 @@ export function wholeLines(buf, readStart) {
   return { text: buf.subarray(begin, last + 1).toString("utf8"), end: readStart + last + 1 };
 }
 
-// What SessionStart adds to the conversation, or null when CrystalBrain holds nothing to add.
-export function contextText(r) {
-  return r?.context_block ? `CrystalBrain memory for this project:\n${r.context_block}` : null;
+// What SessionStart adds to the conversation, or null when there is nothing to add. The session line comes first and
+// is written even when the pack is empty or could not be read: it gives the agent the session_id to pass to
+// skill_mention and task_update over CrystalBrain's MCP server (docs/harness-lot4-spec.md § 3.1). Nothing new leaves
+// the machine: the session is already in the traces and in the session's episodes.
+export function sessionLine(session) {
+  return session ? `Your CrystalBrain session: ${session}. Pass it as session_id to skill_mention and task_update.` : null;
+}
+
+export function contextText(r, session) {
+  const block = r?.context_block ? `CrystalBrain memory for this project:\n${r.context_block}` : null;
+  return [sessionLine(session), block].filter(Boolean).join("\n\n") || null;
 }
 
 function textOf(content) {
@@ -612,6 +620,82 @@ export function tempFile(data) {
   const file = join(sessionsDir(), `${randomUUID()}.job`);
   writeFileSync(file, JSON.stringify(data), { mode: 0o600, flag: "wx" });
   return file;
+}
+
+// Cursor (docs/harness-lot4-spec.md § 5; docs.grok.com/build/agents-window/hooks, read on 2026-12-20): its events, in
+// the shape the rest of this script reads (Claude Code's), so that traces, rules and the session work the same way.
+// cursor_event keeps Cursor's own name: pre answers in Cursor's format and decides Shell and MCP calls in their own hooks.
+const CURSOR_EVENTS = {
+  sessionStart: "SessionStart",
+  preToolUse: "PreToolUse",
+  beforeShellExecution: "PreToolUse",
+  beforeMCPExecution: "PreToolUse",
+  postToolUse: "PostToolUse",
+  postToolUseFailure: "PostToolUseFailure",
+  stop: "Stop",
+  sessionEnd: "SessionEnd",
+  preCompact: "PreCompact",
+};
+
+// A Cursor tool by the name CrystalBrain's rules use (they are written with Claude Code's names): Shell is Bash, an MCP
+// tool is mcp__<server>__<tool> (server "mcp" when Cursor does not name it).
+export function cursorTool(name, server) {
+  const n = String(name || "");
+  if (n === "Shell") return "Bash";
+  const m = /^MCP:(.+)$/.exec(n);
+  if (m) return `mcp__${server || "mcp"}__${m[1]}`;
+  return n;
+}
+
+export function cursorEvent(raw) {
+  const e = raw && typeof raw === "object" ? raw : {};
+  const ev = String(e.hook_event_name || "");
+  const server = typeof e.mcp_server_name === "string" ? e.mcp_server_name : typeof e.server === "string" ? e.server : undefined;
+  let tool_name = cursorTool(e.tool_name, server);
+  let tool_input = e.tool_input;
+  if (ev === "beforeShellExecution") {
+    tool_name = "Bash";
+    tool_input = { command: typeof e.command === "string" ? e.command : "" };
+  } else if (ev === "beforeMCPExecution") {
+    tool_name = `mcp__${server || "mcp"}__${String(e.tool_name || "").replace(/^MCP:/, "")}`;
+  }
+  // A file tool's path under the field the rules read (file_path), when Cursor names it path [not verified].
+  if (tool_input && typeof tool_input === "object" && !Array.isArray(tool_input) && typeof tool_input.file_path !== "string" && typeof tool_input.path === "string") {
+    tool_input = { ...tool_input, file_path: tool_input.path };
+  }
+  return {
+    cursor_event: ev,
+    hook_event_name: CURSOR_EVENTS[ev] ?? ev,
+    session_id: e.session_id || e.conversation_id || undefined,
+    prompt_id: e.generation_id || undefined,
+    tool_name: tool_name || undefined,
+    tool_input,
+    tool_use_id: e.tool_use_id || undefined,
+    duration_ms: Number.isInteger(e.duration) ? e.duration : e.duration_ms,
+    error: typeof e.error_message === "string" && e.error_message ? e.error_message : typeof e.failure_type === "string" ? e.failure_type : undefined,
+    is_interrupt: e.is_interrupt === true,
+    model: typeof e.model === "string" ? e.model : undefined,
+    cwd: typeof e.cwd === "string" ? e.cwd : Array.isArray(e.workspace_roots) && typeof e.workspace_roots[0] === "string" ? e.workspace_roots[0] : undefined,
+    source: "startup", // Cursor's sessionStart has no resume or compact source
+  };
+}
+
+// Cursor's preToolUse does not apply ask; its beforeShellExecution and beforeMCPExecution do. So Shell and MCP calls are
+// decided there (deny or ask), every other tool in preToolUse, where an ask refuses the call, as in Codex (Q3 = A).
+export function cursorAskReason(rule) {
+  return `Blocked: the CrystalBrain rule "${rule.title}" needs a person's confirmation, which Cursor can only ask for shell commands and MCP tools. Do not retry it another way; tell the user.`;
+}
+
+export function cursorDecides(event) {
+  const shellOrMcp = event.tool_name === "Bash" || String(event.tool_name || "").startsWith("mcp__");
+  return event.cursor_event === "preToolUse" ? !shellOrMcp : event.cursor_event === "beforeShellExecution" || event.cursor_event === "beforeMCPExecution";
+}
+
+export function cursorPreOutput(decision, event) {
+  const ask = decision.effect === "ask" && event.cursor_event === "preToolUse";
+  const effect = ask ? "deny" : decision.effect;
+  const reason = ask ? cursorAskReason(decision.rule) : effect === "deny" ? denyReason(decision.rule) : askReason(decision.rule);
+  return { effect, output: { permission: effect, user_message: reason, agent_message: reason } };
 }
 
 // The event, decoded as a whole: a character split between two reads of the pipe (64 KiB each) stays whole, so a rule's
@@ -732,6 +816,11 @@ export function capture(cfg, event, agent, kind) {
   ];
 }
 
+// What SessionStart prints: Claude Code's and Codex's hookSpecificOutput, Cursor's additional_context.
+export function startOutput(agent, text) {
+  return agent === "cursor" ? { additional_context: text } : { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } };
+}
+
 async function start(cfg, event, agent) {
   const dir = sessionsDir();
   const own = `${sessionName(agent, event)}.json`; // a resumed session continues from its mark
@@ -746,13 +835,22 @@ async function start(cfg, event, agent) {
   if (event.model) writeState(agent, event, { ...readState(agent, event), model: event.model }); // tool events carry none
   // The earlier context is already in the conversation, and the rules copy stays the last session's.
   if (event.source === "resume" || event.source === "fork") return;
-  const r = await post(
-    cfg,
-    "/api/v1/context-pack",
-    // An empty value would get the request refused (a session in /, a runtime without a model): omitted instead.
-    { user: cfg.user, app: agent, model: event.model || undefined, project: basename(event.cwd || process.cwd()) || undefined, budget_tokens: 2000 },
-    event.source === "compact" ? 4000 : 8000, // after a compaction the agent is mid-task: wait less
-  );
+  const session = event.session_id ? clip(sessionRef(agent, event.session_id), 200) : null;
+  let r;
+  try {
+    r = await post(
+      cfg,
+      "/api/v1/context-pack",
+      // An empty value would get the request refused (a session in /, a runtime without a model): omitted instead.
+      { user: cfg.user, app: agent, model: event.model || undefined, project: basename(event.cwd || process.cwd()) || undefined, budget_tokens: 2000 },
+      event.source === "compact" ? 4000 : 8000, // after a compaction the agent is mid-task: wait less
+    );
+  } catch (err) {
+    // The pack failed (network, quota, a refused key): the agent still gets its session line, and main() reports the error.
+    const line = contextText(null, session);
+    if (line) process.stdout.write(JSON.stringify(startOutput(agent, line)));
+    throw err;
+  }
   // A computed pack always holds rules (empty when none): the copy is replaced. Without it (a degraded pack over the
   // quota; an error, a timeout or a 403 threw above), the last copy stays.
   if (Array.isArray(r?.rules)) {
@@ -762,8 +860,8 @@ async function start(cfg, event, agent) {
       logError(`rules copy not written: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-  const text = contextText(r);
-  if (text) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } }));
+  const text = contextText(r, session);
+  if (text) process.stdout.write(JSON.stringify(startOutput(agent, text)));
 }
 
 // PreToolUse: the rules copy decides, on this machine, without network. Nothing is printed when no rule applies (the
@@ -781,8 +879,9 @@ async function pre(event, agent) {
     rulesFailed(agent, event, err);
     return;
   }
+  if (agent === "cursor" && !cursorDecides(event)) d = null; // decided in Cursor's other hook for this call
   if (!d) return;
-  const { effect, output } = preOutput(d, agent);
+  const { effect, output } = agent === "cursor" ? cursorPreOutput(d, event) : preOutput(d, agent);
   process.stdout.write(JSON.stringify(output));
   try {
     appendFileSync(join(sessionsDir(), `${sessionName(agent, event)}-${fingerprint(cfg)}.jsonl`), `${JSON.stringify(decisionOf(event, agent, effect, d.rule, now))}\n`, { mode: 0o600 });
@@ -799,7 +898,8 @@ function rulesFailed(agent, event, err) {
   writeState(agent, event, { ...state, rulesFailed: true });
   const message = err instanceof Error ? err.message : String(err);
   logError(`pre failed: ${message}`);
-  process.stdout.write(JSON.stringify({ systemMessage: `CrystalBrain rules were not applied: ${message}` }));
+  const text = `CrystalBrain rules were not applied: ${message}`;
+  process.stdout.write(JSON.stringify(agent === "cursor" ? { user_message: text } : { systemMessage: text }));
 }
 
 function trace(cfg, event, agent) {
@@ -828,6 +928,13 @@ async function finish(cfg, file, agent) {
   for (const f of claimed) remove(f);
 }
 
+// Codex's http_headers_helper for CrystalBrain's MCP server (install.sh codex, docs/harness-lot4-spec.md § 3.3): the
+// Authorization header from the same settings as the hooks, so the key stays in ~/.config/crystalbrain/config.json
+// (0600) and never goes into config.toml. Reads no stdin.
+export function mcpHeaders(cfg) {
+  return { Authorization: `Bearer ${cfg.apiKey}` };
+}
+
 // A job file: [{ path, body }], or the single save body that versions before 2026-12-18 wrote.
 async function send(cfg, file) {
   const data = JSON.parse(readFileSync(file, "utf8"));
@@ -835,29 +942,47 @@ async function send(cfg, file) {
   await postAll(cfg, Array.isArray(data) ? data : [{ path: "/api/v1/save", body: data }]);
 }
 
-const MODES = ["start", "pre", "trace", "flush", "compact", "end", "send", "finish"];
+const MODES = ["start", "pre", "trace", "flush", "compact", "end", "send", "finish", "mcp-headers"];
 
 export async function main(argv = process.argv.slice(2)) {
   const mode = argv[0];
   const agentAt = argv.indexOf("--agent");
   const agent = agentAt >= 0 && argv[agentAt + 1] ? argv[agentAt + 1] : "claude-code";
   try {
-    if (!MODES.includes(mode)) throw new Error(`unknown mode "${mode}": use start, pre, trace, flush, compact or end`);
-    if (mode === "pre") return await pre(await readStdin(), agent); // reports its own problems
+    if (!MODES.includes(mode)) throw new Error(`unknown mode "${mode}": use start, pre, trace, flush, compact, end or mcp-headers`);
+    const read = async () => (agent === "cursor" ? cursorEvent(await readStdin()) : await readStdin());
+    if (mode === "pre") {
+      // Cursor blocks a call when a permission hook prints no valid JSON [not verified for an empty output]: {} says
+      // nothing, so the usual permissions apply.
+      const out = process.stdout.write.bind(process.stdout);
+      let printed = false;
+      if (agent === "cursor") process.stdout.write = (...a) => ((printed = true), out(...a));
+      try {
+        return await pre(await read(), agent); // reports its own problems
+      } finally {
+        if (agent === "cursor") {
+          process.stdout.write = out;
+          if (!printed) out("{}");
+        }
+      }
+    }
     const cfg = settings();
     if (!cfg.apiKey) throw new Error("no API key: run the installer again or set CRYSTALBRAIN_API_KEY");
+    if (mode === "mcp-headers") return void process.stdout.write(JSON.stringify(mcpHeaders(cfg)));
     if (mode === "send") return await send(cfg, argv[1]);
     if (mode === "finish") return await finish(cfg, argv[1], agent);
-    const event = await readStdin();
+    const event = await read();
     if (mode === "start") await start(cfg, event, agent);
     else if (mode === "trace") trace(cfg, event, agent);
-    else if (mode === "compact") compact(cfg, event, agent);
+    else if (mode === "compact") {
+      if (agent !== "cursor") compact(cfg, event, agent); // Cursor's transcript format is not documented: not read
+    }
     else {
       // flush, end: a few ms here, the network in the child. Only what the child reads is written (a Stop event also
       // holds the agent's last message). end reads the conversation here (2 MB at most): Codex may archive or delete
       // the transcript as soon as its SessionEnd hooks return.
       const { session_id, hook_event_name } = event;
-      const save = mode === "end" ? capture(cfg, event, agent, "session") : undefined;
+      const save = mode === "end" && agent !== "cursor" ? capture(cfg, event, agent, "session") : undefined;
       detach(["finish", tempFile({ session_id, hook_event_name, save }), "--agent", agent]);
     }
   } catch (err) {
