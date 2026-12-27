@@ -24,7 +24,7 @@
     {
       "name": "anonymize-local",
       "source": "./plugins/anonymize-local",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "description": "Masks names, contact details, identifiers and secrets in text files with a script and a local AI (Ollama, LM Studio, llama.cpp), before you give them to a cloud AI, then puts the real values back in the answer. The text never leaves your machine."
     }
   ]

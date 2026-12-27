@@ -81,10 +81,17 @@ const PATTERNS = [
 function patternSpans(text) {
   const spans = [];
   for (const [type, re, valid] of PATTERNS) {
-    for (const m of text.matchAll(re)) {
+    re.lastIndex = 0;
+    for (let m; (m = re.exec(text)); ) {
       const value = m.groups?.v ?? m[0];
       const start = m.index + m[0].lastIndexOf(value);
-      const trimmed = value.trimEnd();
+      let trimmed = value.trimEnd();
+      // The pattern can take what follows an IBAN with it ("... 606 within"): the last words are dropped until its key is
+      // right, and the search goes on from there.
+      if (type === "IBAN") {
+        while (!iban(trimmed) && /\s/.test(trimmed)) trimmed = trimmed.replace(/\s+\S*$/, "");
+        re.lastIndex = start + trimmed.length;
+      }
       if (!valid || valid(trimmed)) spans.push({ start, end: start + trimmed.length, type });
     }
   }
