@@ -1,6 +1,6 @@
 {
   "name": "crystalbrain",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "description": "CrystalBrain memory for Claude Code: standing rules, ongoing work and the session to pass to skill_mention and task_update at session start, CrystalBrain's MCP server (it needs an agent key), the rules set on the user's constraints checked on this machine before each tool call (the call's arguments are read there, never written or sent; the rules' titles and texts are kept in ~/.crystalbrain/rules), tool-call traces (names, outcome, duration and the first line of an error, never arguments, results or command output, plus a rule's decision and its constraint's ID), the conversation kept before compaction and at the end.",
   "author": { "name": "CrystalBrain" },
   "homepage": "https://crystalbrain.ai",
@@ -19,6 +19,13 @@
       "title": "End user",
       "required": false,
       "description": "The CrystalBrain end user this machine works for (ID or name). Leave empty for your own memory."
+    },
+    "block_without_rules": {
+      "type": "boolean",
+      "title": "Block without rules",
+      "required": false,
+      "default": false,
+      "description": "Refuse every tool call while this machine has no readable copy of your CrystalBrain rules. Off: the calls go through. It does not stop an agent that removes the hook."
     }
   }
 }

@@ -15,7 +15,7 @@ Memory across Claude Code sessions, kept in [CrystalBrain](https://crystalbrain.
   `main`, or ask before a deploy). A rule refuses the call, and Claude reads why, or has you confirm it first. The
   rules come with the session start; a rule changed in the dashboard applies from the next session start, `/clear` or
   compaction. Without a copy of the rules (before the first session start that reached CrystalBrain), nothing is
-  blocked. A guardrail, not a sandbox: the same action written another way, or a path that skips the hooks, is not
+  blocked, unless you turn on [Block without rules](#block-without-rules). A guardrail, not a sandbox: the same action written another way, or a path that skips the hooks, is not
   stopped. See [Rules](#rules).
 - **After each tool call**: the call is kept in a local buffer, then sent at the end of each turn. See
   [What is sent](#what-is-sent).
@@ -52,12 +52,27 @@ To try the plugin from a copy of this folder without installing it:
 claude --plugin-dir ./plugins/crystalbrain
 ```
 
+## With Paperclip
+
+Since 0.4.0, when [Paperclip](https://github.com/paperclipai/paperclip) runs the agent (`PAPERCLIP_AGENT_ID` is in the
+environment):
+
+- **A resumed session** receives the current rules at every wake, and its context again when the last one is more than
+  a day old. Without Paperclip, a resumed session gets nothing.
+- **A rule that asks refuses the call**: no one is there to confirm it, and Paperclip approves permission requests by
+  itself. Claude is told to ask for an approval in Paperclip.
+- **A wake is saved once, at its end, as Claude's final report**, and only when it worked on a task: Paperclip named one,
+  or the agent wrote to an issue through Paperclip's API. The prompt is not sent. The issue and run IDs are.
+
+Give each agent its own CrystalBrain agent key, in `CRYSTALBRAIN_API_KEY` in the agent's environment in Paperclip.
+
 ## Settings
 
 | Setting | Where it comes from, first found wins |
 | --- | --- |
 | API key (a personal session key from Connections › API keys for your own memory, or an agent key made on an agent's page in End users; starts with `mp_`. Not a workspace key: an agent on this machine could read it and act as the workspace owner) | `CRYSTALBRAIN_API_KEY`, then the plugin option `api_key` (kept in Claude Code's credential store), then `apiKey` in `~/.config/crystalbrain/config.json` |
 | End user (ID or name; empty: your own memory, or with an agent key that agent, the only user such a key accepts) | `CRYSTALBRAIN_USER`, then the plugin option `user`, then `user` in the config file |
+| Block without rules (off by default) | `CRYSTALBRAIN_BLOCK_WITHOUT_RULES` (`1` or `0`), then the plugin option `block_without_rules`, then `blockWithoutRules` in the config file |
 | Server | `CRYSTALBRAIN_URL`, then `url` in the config file, else `https://crystalbrain.ai`. Only `https` is accepted (or `http` to `localhost` and `127.0.0.1`), so the key never travels in clear text |
 
 The key is never written in the hooks or in the plugin's files. To change an option later, use the `/plugin` menu;
@@ -95,6 +110,19 @@ to do: refuse the call, or ask you first. The rules reach the agents that read t
 - If the copy of the rules cannot be read, the call goes through, a line goes to `~/.crystalbrain/errors.log` and
   Claude Code shows `CrystalBrain rules were not applied: …` once per session.
 - The check starts Node for every tool call (about 30 ms), with or without rules.
+
+### Block without rules
+
+Since 0.5.0, an option for machines where an agent must not work without its rules. When it is on and the copy of the
+rules is missing or cannot be read (CrystalBrain never reached, no key, a new key or end user, a damaged file), every
+tool call is refused, reading included. Claude is told why; to unblock it, check the connection and the key, then start a
+new session. An old copy is still used, and an empty list of rules blocks nothing: only a missing copy does.
+
+It does not stop an agent that removes the hook or edits the copy or this setting, and it cannot act when the hook does
+not run (Node.js missing, more than 5 seconds). These refusals are not sent to CrystalBrain: no rule decided them.
+
+With the installer, add `--block-without-rules` after the agent's name. It writes the config file, which every agent
+installed that way on this machine reads.
 
 ## What is sent
 

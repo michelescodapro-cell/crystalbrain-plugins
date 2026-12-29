@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// CrystalBrain hooks for coding agents (Claude Code, Codex). One file, no dependency, Node 18 or later.
+// CrystalBrain hooks for coding agents (Claude Code, Codex, Cursor, Hermes Agent). One file, no dependency, Node 18 or later.
 //   start    SessionStart: adds the user's session context (standing rules, profile card, ongoing work on the project)
 //            and keeps a copy of the rules set on their constraints (~/.crystalbrain/rules)
 //   pre      PreToolUse: checks the call against that copy, on this machine, before it runs: a rule refuses it (deny) or
-//            has the person confirm it (ask; in Codex, which cannot ask, a deny). Appends the decision to the buffer.
+//            has the person confirm it (ask; a deny where no one can be asked: Codex, Hermes, a Paperclip wake).
+//            Appends the decision to the buffer.
 //            No network.
 //   trace    PostToolUse, PostToolUseFailure: appends the call (name, outcome, duration, first line of an error; never
 //            arguments, results or command output) to a local buffer. No network.
@@ -14,9 +15,13 @@
 // The agent passes the event as JSON on stdin. Installed by https://crystalbrain.ai/hooks/install.sh, or shipped by the
 // CrystalBrain plugin for Claude Code (same file). Only a rule blocks a call: on any problem of its own the hook writes
 // one line to stderr (pre: one line to ~/.crystalbrain/errors.log and a message to the person, once per session) and
-// exits 0, and the call goes through. Settings: CRYSTALBRAIN_API_KEY, CRYSTALBRAIN_URL, CRYSTALBRAIN_USER (the
-// plugin's options CLAUDE_PLUGIN_OPTION_API_KEY and CLAUDE_PLUGIN_OPTION_USER come next), else
+// exits 0, and the call goes through; with the option CRYSTALBRAIN_BLOCK_WITHOUT_RULES (off by default), a missing or
+// unreadable copy of the rules refuses every call instead. Settings: CRYSTALBRAIN_API_KEY, CRYSTALBRAIN_URL,
+// CRYSTALBRAIN_USER (the plugin's options CLAUDE_PLUGIN_OPTION_API_KEY and CLAUDE_PLUGIN_OPTION_USER come next), else
 // ~/.config/crystalbrain/config.json ({ "apiKey": "mp_…", "url": "https://crystalbrain.ai", "user": "…" }).
+// Hermes Agent runs pre, trace and flush only: its CrystalBrain plugin gives the context, writes the rules copy and saves.
+// Paperclip (PAPERCLIP_AGENT_ID in the environment, docs/paperclip-spec.md § 5.3) resumes one session at every wake: start
+// then refreshes the rules and sends the context again once a day, and a wake that worked on a task saves its report.
 // Local files, in ~/.crystalbrain/sessions (0700, files 0600): <agent>-<session>.json (model, sent mark; kept 30 days),
 // <agent>-<session>-<settings>.jsonl (the trace buffer), .sending files (a buffer being sent) and .job files (what a
 // detached process sends); those are deleted after 7 days. In ~/.crystalbrain/rules (0700, files 0600):
@@ -49,7 +54,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const AGENTS = { "claude-code": "Claude Code", codex: "Codex", cursor: "Cursor" };
+const AGENTS = { "claude-code": "Claude Code", codex: "Codex", cursor: "Cursor", hermes: "Hermes" };
 const TAIL_TURNS = 8; // the last messages sent at the end of a session
 const TURN_CHARS = 1500;
 const TAIL_CHARS = 8000;
@@ -60,15 +65,30 @@ const STALE_MS = 7 * 24 * 3600 * 1000; // buffers, .sending and job files left b
 const STATE_MS = 30 * 24 * 3600 * 1000; // a session's sent mark: kept as long as Claude Code keeps transcripts by default
 const BATCH = 100; // calls per POST /api/v1/tool-calls
 const PROJECT_CHARS = 60; // of the folder name in a save title (titles hold 120 characters)
+const CONTEXT_MS = 24 * 3600 * 1000; // under Paperclip, a resumed session gets its context again after a day
 
-export function settings(env = process.env) {
-  let file = {};
+// ~/.config/crystalbrain/config.json, {} when there is none or it cannot be read. Never for Hermes (see settings).
+function configFile(agent) {
   try {
-    file = JSON.parse(readFileSync(join(homedir(), ".config", "crystalbrain", "config.json"), "utf8"));
+    return (agent !== "hermes" && JSON.parse(readFileSync(join(homedir(), ".config", "crystalbrain", "config.json"), "utf8"))) || {};
   } catch {
-    /* no file: environment only */
+    return {}; // environment only
   }
-  const url = (env.CRYSTALBRAIN_URL || file.url || "https://crystalbrain.ai").replace(/\/$/, "");
+}
+
+// The option "block without rules": with no copy of the rules, or one that cannot be read, every tool call is refused.
+// Off by default. Any value but 0, false, no and off turns it on: a typing mistake must not leave the machine open.
+export function blocksWithoutRules(env = process.env, agent = "") {
+  const value = env.CRYSTALBRAIN_BLOCK_WITHOUT_RULES || env.CLAUDE_PLUGIN_OPTION_BLOCK_WITHOUT_RULES || configFile(agent).blockWithoutRules;
+  return !/^(|0|false|no|off)$/i.test(String(value ?? "").trim());
+}
+
+// Hermes: its profile's .env only (the plugin's variables, CRYSTALBRAIN_BASE_URL included), never the config file, whose
+// key and user may be another agent's. The plugin names its rules copy from the same three values.
+export function settings(env = process.env, agent = "") {
+  const hermes = agent === "hermes";
+  const file = configFile(agent);
+  const url = ((hermes ? env.CRYSTALBRAIN_BASE_URL : env.CRYSTALBRAIN_URL) || file.url || "https://crystalbrain.ai").replace(/\/$/, "");
   // The key goes in a header: never in clear text, except to this machine (local tests).
   const { protocol, hostname } = new URL(url);
   if (protocol !== "https:" && !(protocol === "http:" && (hostname === "localhost" || hostname === "127.0.0.1"))) {
@@ -450,12 +470,38 @@ export function codexAskReason(rule) {
   return `Blocked: the CrystalBrain rule "${rule.title}" needs a person's confirmation, which Codex cannot ask for. Do not retry it another way; tell the user.`;
 }
 
-// What pre prints for a decision (Claude Code and Codex read the same PreToolUse output), and the decision applied.
-export function preOutput(decision, agent) {
-  const codexAsk = agent === "codex" && decision.effect === "ask";
-  const effect = codexAsk ? "deny" : decision.effect;
-  const reason = codexAsk ? codexAskReason(decision.rule) : effect === "deny" ? denyReason(decision.rule) : askReason(decision.rule);
+// A Paperclip wake runs with no one in front of it, and Paperclip approves every permission request itself: an ask would
+// let the call through.
+export function underPaperclip(env = process.env) {
+  return Boolean(env.PAPERCLIP_AGENT_ID?.trim());
+}
+
+// The reason of an ask that refuses the call because no one can be asked, or null where the agent can ask.
+export function refusedAskReason(rule, agent, env = process.env) {
+  if (underPaperclip(env)) {
+    return `Blocked: the CrystalBrain rule "${rule.title}" needs a person's confirmation, which no one can give during a Paperclip wake. Do not retry it another way; ask for an approval in Paperclip.`;
+  }
+  if (agent === "codex") return codexAskReason(rule);
+  if (agent === "hermes") return `Blocked: the CrystalBrain rule "${rule.title}" needs a person's confirmation, which a Hermes hook cannot ask for. Do not retry it another way; tell the user.`;
+  return null;
+}
+
+// What pre prints for a decision (Claude Code and Codex read the same PreToolUse output; Hermes reads decision and
+// reason), and the decision applied.
+export function preOutput(decision, agent, env = process.env) {
+  const refused = decision.effect === "ask" ? refusedAskReason(decision.rule, agent, env) : null;
+  const effect = refused ? "deny" : decision.effect;
+  const reason = refused ? refused : effect === "deny" ? denyReason(decision.rule) : askReason(decision.rule);
+  if (agent === "hermes") return { effect, output: { decision: "block", reason } };
   return { effect, output: { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: effect, permissionDecisionReason: reason } } };
+}
+
+// What pre prints when the rules are missing and the option "block without rules" is on.
+export function noRulesOutput(agent, why) {
+  const reason = `Blocked: this machine refuses every tool call without its CrystalBrain rules (${why}). Do not retry it another way; tell the user to check the connection to CrystalBrain and its key, then start a new session.`;
+  if (agent === "hermes") return { decision: "block", reason };
+  if (agent === "cursor") return { permission: "deny", user_message: reason, agent_message: reason };
+  return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -692,10 +738,45 @@ export function cursorDecides(event) {
 }
 
 export function cursorPreOutput(decision, event) {
-  const ask = decision.effect === "ask" && event.cursor_event === "preToolUse";
+  const wake = decision.effect === "ask" && underPaperclip();
+  const ask = wake || (decision.effect === "ask" && event.cursor_event === "preToolUse");
   const effect = ask ? "deny" : decision.effect;
-  const reason = ask ? cursorAskReason(decision.rule) : effect === "deny" ? denyReason(decision.rule) : askReason(decision.rule);
+  const reason = wake ? refusedAskReason(decision.rule, "cursor") : ask ? cursorAskReason(decision.rule) : effect === "deny" ? denyReason(decision.rule) : askReason(decision.rule);
   return { effect, output: { permission: effect, user_message: reason, agent_message: reason } };
+}
+
+// Hermes Agent (agent/shell_hooks.py in hermes-agent 0.19.0): its events and tools by Claude Code's names, so that one rule
+// covers both: terminal is Bash, read_file Read, write_file Write, patch Edit, or apply_patch when it carries a whole
+// patch. Its MCP tools are already mcp__<server>__<tool>. A call refused before it ran (status blocked) and the plugin's
+// own crystalbrain_ tools leave no trace here: the decision, or CrystalBrain's read log, already says it.
+const HERMES_EVENTS = { pre_tool_call: "PreToolUse", post_tool_call: "PostToolUse", on_session_end: "SessionEnd" };
+const HERMES_TOOLS = { terminal: "Bash", read_file: "Read", write_file: "Write", patch: "Edit" };
+
+export function hermesEvent(raw) {
+  const e = raw && typeof raw === "object" ? raw : {};
+  const x = e.extra && typeof e.extra === "object" ? e.extra : {};
+  const ev = String(e.hook_event_name || "");
+  const name = String(e.tool_name || "");
+  let tool_name = Object.hasOwn(HERMES_TOOLS, name) ? HERMES_TOOLS[name] : name;
+  let tool_input = e.tool_input;
+  if (name === "patch" && typeof tool_input?.patch === "string" && tool_input.patch) {
+    tool_name = "apply_patch";
+    tool_input = { command: tool_input.patch };
+  } else if (tool_name !== name && typeof tool_input?.path === "string") tool_input = { ...tool_input, file_path: tool_input.path };
+  const failed = ev === "post_tool_call" && x.status === "error";
+  if (ev === "post_tool_call" && (x.status === "blocked" || name.startsWith("crystalbrain_"))) tool_name = "";
+  return {
+    hook_event_name: failed ? "PostToolUseFailure" : (HERMES_EVENTS[ev] ?? ev),
+    session_id: e.session_id || undefined,
+    turn_id: x.turn_id || undefined,
+    tool_name: tool_name || undefined,
+    tool_input,
+    tool_use_id: x.tool_call_id || undefined,
+    duration_ms: x.duration_ms,
+    error: x.error_message || x.error_type || undefined,
+    model: typeof x.model === "string" ? x.model : undefined,
+    cwd: typeof e.cwd === "string" ? e.cwd : undefined,
+  };
 }
 
 // The event, decoded as a whole: a character split between two reads of the pipe (64 KiB each) stays whole, so a rule's
@@ -772,7 +853,7 @@ function collect(cfg, event, agent, leftovers) {
       }
     }
   }
-  return { jobs: batches(rows, { user: cfg.user, agent, model: readState(agent, event).model }), claimed };
+  return { jobs: batches(rows, { user: cfg.user, agent, model: event.model || readState(agent, event).model }), claimed };
 }
 
 // The conversation since the sent mark, as one save job. The mark (a byte position in the transcript) is stored before
@@ -793,6 +874,12 @@ export function capture(cfg, event, agent, kind) {
     closeSync(fd);
   }
   const { text, end } = wholeLines(buf, readStart);
+  if (underPaperclip()) {
+    const body = end === null ? null : wakeSave(text);
+    if (!body) return [];
+    writeState(agent, event, { ...state, offset: end });
+    return [{ path: "/api/v1/save", body: { ...body, source_ref: event.session_id ? sessionRef(agent, event.session_id) : undefined, user: cfg.user, app: agent } }];
+  }
   const source = end === null ? null : tail(turns(text));
   if (!source) return [];
   writeState(agent, event, { ...state, offset: end });
@@ -816,6 +903,58 @@ export function capture(cfg, event, agent, kind) {
   ];
 }
 
+// A tool call that writes to a Paperclip issue (its status, a comment): the wake worked on a task, even when Paperclip
+// named none. Same expressions as in the Hermes plugin (integrations/hermes).
+const ISSUE_URL = /\/issues\/([A-Za-z0-9-]*)/;
+const HTTP_WRITE = /\b(?:POST|PATCH|PUT)\b|\.(?:post|patch|put)\(|--data|--json|\s-d\s/;
+
+// The ID of the last Paperclip issue the transcript's tool calls wrote to, "" when it is not readable (a shell variable),
+// null when they wrote to none. Claude Code's tool_use inputs and Codex's function_call arguments.
+export function issueWritten(jsonl) {
+  let found = null;
+  for (const line of jsonl.split("\n")) {
+    if (!line.includes("/issues/")) continue;
+    let o;
+    try {
+      o = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const calls = Array.isArray(o?.message?.content) ? o.message.content.filter((p) => p?.type === "tool_use").map((p) => p.input) : [];
+    if (o?.type === "response_item" && /_call$/.test(o.payload?.type ?? "")) calls.push(o.payload.arguments ?? o.payload.input ?? o.payload.action);
+    for (const input of calls) {
+      const text = typeof input === "string" ? input : (JSON.stringify(input) ?? "");
+      const url = ISSUE_URL.exec(text);
+      if (url && HTTP_WRITE.test(text)) found = url[1] || found || "";
+    }
+  }
+  return found;
+}
+
+// A Paperclip wake as one save: the agent's report (its last message) and the task's title, without the prompt, which
+// Paperclip wrote and which reads as orders to an AI. null when the wake worked on no task: nothing to remember.
+export function wakeSave(jsonl, env = process.env) {
+  const task = env.PAPERCLIP_TASK_ID?.trim();
+  const written = issueWritten(jsonl);
+  if (!task && written === null) return null;
+  const list = turns(jsonl);
+  const last = list.findLast((t) => t.role === "assistant");
+  if (!last) return null;
+  const report = redact(last.text.length > TAIL_CHARS ? `${clip(last.text, TAIL_CHARS)} […]` : last.text);
+  const titles = list.filter((t) => t.role === "user").map((t) => /^- issue: \S+ +(\S.*)$/m.exec(t.text)?.[1]).filter(Boolean);
+  const subject = titles.length ? clip(redact(titles.at(-1).trim()), 300) : "";
+  const issue = task || written;
+  const day = new Date().toISOString().slice(0, 10);
+  const run = env.PAPERCLIP_RUN_ID?.trim();
+  return {
+    type: "episode",
+    title: clip(`Paperclip work${subject ? `: ${subject}` : `, ${day}`}`, 120),
+    content: `Work done by a Paperclip agent on ${day}${issue ? ` (issue ${issue})` : ""}. Its report is in the source text: keep only what is worth remembering.`,
+    source_text: `${subject ? `Task: ${subject}\n\n` : ""}Assistant: ${report}`,
+    fields: { ...(issue ? { paperclip_issue: issue } : {}), ...(run ? { paperclip_run: run } : {}) },
+  };
+}
+
 // What SessionStart prints: Claude Code's and Codex's hookSpecificOutput, Cursor's additional_context.
 export function startOutput(agent, text) {
   return agent === "cursor" ? { additional_context: text } : { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } };
@@ -833,8 +972,11 @@ async function start(cfg, event, agent) {
     }
   }
   if (event.model) writeState(agent, event, { ...readState(agent, event), model: event.model }); // tool events carry none
-  // The earlier context is already in the conversation, and the rules copy stays the last session's.
-  if (event.source === "resume" || event.source === "fork") return;
+  // The earlier context is already in the conversation, and the rules copy stays the last session's. Under Paperclip, a
+  // session is resumed at every wake, for days: the rules are read again, and the context added when a day has passed.
+  const resumed = event.source === "resume" || event.source === "fork";
+  if (resumed && !underPaperclip()) return;
+  const quiet = resumed && Date.now() - (readState(agent, event).contextAt ?? 0) < CONTEXT_MS;
   const session = event.session_id ? clip(sessionRef(agent, event.session_id), 200) : null;
   let r;
   try {
@@ -847,7 +989,7 @@ async function start(cfg, event, agent) {
     );
   } catch (err) {
     // The pack failed (network, quota, a refused key): the agent still gets its session line, and main() reports the error.
-    const line = contextText(null, session);
+    const line = resumed ? null : contextText(null, session);
     if (line) process.stdout.write(JSON.stringify(startOutput(agent, line)));
     throw err;
   }
@@ -860,19 +1002,23 @@ async function start(cfg, event, agent) {
       logError(`rules copy not written: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
+  if (quiet) return;
   const text = contextText(r, session);
   if (text) process.stdout.write(JSON.stringify(startOutput(agent, text)));
+  if (underPaperclip()) writeState(agent, event, { ...readState(agent, event), contextAt: Date.now() });
 }
 
 // PreToolUse: the rules copy decides, on this machine, without network. Nothing is printed when no rule applies (the
-// runtime's usual permissions then apply) or when there is no copy, or an empty one (with none, nothing is blocked).
+// runtime's usual permissions then apply) or when there is no copy, or an empty one (with none, nothing is blocked,
+// unless blocksWithoutRules).
 // Settings come here, not in main: without a key there is simply no copy, and wrong settings are reported as below.
 async function pre(event, agent) {
   let cfg, d;
   const now = new Date();
   try {
-    cfg = settings();
+    cfg = settings(process.env, agent);
     const rules = readRules(cfg);
+    if (!rules && blocksWithoutRules(process.env, agent)) throw new Error(cfg.apiKey ? "no copy of them was received" : "no API key");
     if (!rules?.length || typeof event.tool_name !== "string" || !event.tool_name) return;
     d = decide(rules, event.tool_name, event.tool_input, now);
   } catch (err) {
@@ -892,12 +1038,19 @@ async function pre(event, agent) {
 
 // A rules check that failed (a copy that cannot be read, wrong settings, a bug): the call goes through, and the person is
 // told once per session, with one line in errors.log. The mark is in the session's state, read only on this path.
+// With blocksWithoutRules, the call is refused, every time and before anything is written. Not traced: no rule decided.
 function rulesFailed(agent, event, err) {
+  const message = err instanceof Error ? err.message : String(err);
+  const block = blocksWithoutRules(process.env, agent);
+  if (block) {
+    if (agent === "cursor" && !cursorDecides(event)) return; // refused in Cursor's other hook for this call
+    process.stdout.write(JSON.stringify(noRulesOutput(agent, message)));
+  }
   const state = readState(agent, event);
   if (state.rulesFailed) return;
   writeState(agent, event, { ...state, rulesFailed: true });
-  const message = err instanceof Error ? err.message : String(err);
   logError(`pre failed: ${message}`);
+  if (block) return;
   const text = `CrystalBrain rules were not applied: ${message}`;
   process.stdout.write(JSON.stringify(agent === "cursor" ? { user_message: text } : { systemMessage: text }));
 }
@@ -912,7 +1065,7 @@ function trace(cfg, event, agent) {
 // instructions for the compaction summary.
 function compact(cfg, event, agent) {
   const { jobs, claimed } = collect(cfg, event, agent, false);
-  jobs.push(...capture(cfg, event, agent, "before compaction"));
+  if (!underPaperclip()) jobs.push(...capture(cfg, event, agent, "before compaction")); // a wake is saved once, at its end
   if (jobs.length) detach(["send", tempFile(jobs)]);
   for (const f of claimed) remove(f); // now in the job file
 }
@@ -950,7 +1103,10 @@ export async function main(argv = process.argv.slice(2)) {
   const agent = agentAt >= 0 && argv[agentAt + 1] ? argv[agentAt + 1] : "claude-code";
   try {
     if (!MODES.includes(mode)) throw new Error(`unknown mode "${mode}": use start, pre, trace, flush, compact, end or mcp-headers`);
-    const read = async () => (agent === "cursor" ? cursorEvent(await readStdin()) : await readStdin());
+    const read = async () => {
+      const event = await readStdin();
+      return agent === "cursor" ? cursorEvent(event) : agent === "hermes" ? hermesEvent(event) : event;
+    };
     if (mode === "pre") {
       // Cursor blocks a call when a permission hook prints no valid JSON [not verified for an empty output]: {} says
       // nothing, so the usual permissions apply.
@@ -966,7 +1122,7 @@ export async function main(argv = process.argv.slice(2)) {
         }
       }
     }
-    const cfg = settings();
+    const cfg = settings(process.env, agent);
     if (!cfg.apiKey) throw new Error("no API key: run the installer again or set CRYSTALBRAIN_API_KEY");
     if (mode === "mcp-headers") return void process.stdout.write(JSON.stringify(mcpHeaders(cfg)));
     if (mode === "send") return await send(cfg, argv[1]);
@@ -982,8 +1138,9 @@ export async function main(argv = process.argv.slice(2)) {
       // holds the agent's last message). end reads the conversation here (2 MB at most): Codex may archive or delete
       // the transcript as soon as its SessionEnd hooks return.
       const { session_id, hook_event_name } = event;
+      const model = agent === "hermes" ? event.model : undefined; // Hermes gives it here, not at the session's start
       const save = mode === "end" && agent !== "cursor" ? capture(cfg, event, agent, "session") : undefined;
-      detach(["finish", tempFile({ session_id, hook_event_name, save }), "--agent", agent]);
+      detach(["finish", tempFile({ session_id, hook_event_name, model, save }), "--agent", agent]);
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
